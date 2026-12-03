@@ -90,3 +90,13 @@ fdr: 0.05
 # ── Probe-body SNP check (step 12) ──────────────────────────────────────────
 probe_check:
   fasta: data/raw/PPMI_WGS/resources/hg19.fa   # hg19 reference with .fai index
+
+# ── Phase 2: semi-synthetic benchmark ───────────────────────────────────────
+phase2:
+  out_dir: results/phase2
+  cohorts: [peg1_controls, peg1_cases]   # pooled base sample (450K, one platform)
+  n_weak: 8             # weak pairs kept: pooled first-stage F in weak_F
+  n_weak_candidates: 400 # random CpGs whose PEG1-controls lead mQTL has p in weak_p
+  weak_p: [1.0e-6, 1.0e-3]
+  weak_F: [5, 20]
+  seed: 20261128
