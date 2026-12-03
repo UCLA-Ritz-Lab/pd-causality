@@ -470,3 +470,65 @@ Primary hits only. Each 450K/EPIC 50-mer (minfi manifest `ProbeSeqA`) is matched
 | `in_1000g` | SNP is in the 1000G EUR reference (r² is NA otherwise). |
 | `mqtl_p_min` | Strongest regional mQTL p (primary-exposure cohorts). |
 | `is_regional_lead` | The SNP is the regional mQTL lead. |
+
+---
+
+## Step 13 — `13_cis_mr_regional.R` → `cis_mr/` (sensitivity, after step 9)
+
+Primary hits only. Exposure: the step 5 regional statistics for PEG1 controls and PPMI controls, combined per SNP by fixed-effect inverse-variance meta-analysis (SNPs with the same REF/ALT in both cohorts). Outcome harmonised to ALT as in step 2. Instruments: regional SNPs with meta mQTL p < 1e-4, polymorphic in 1000G EUR, greedily pruned at r² ≥ 0.9 (strongest mQTL kept). LD: 1000G EUR. CpGs with fewer than 3 SNPs are not tested.
+
+### `cis_mr/meta_controls__{outcome}.tsv.gz` — one row per primary hit
+| Column | Description |
+|---|---|
+| `cpg_id`, `gene`, `tier`, `iv_group` | CpG, with its annotation, tier and instrument group from step 9. |
+| `cpg_chr`, `cpg_pos`, `method`, `n_iv`, `b`, `se`, `p` | The step 4 estimate (Wald ratio or IVW on clumped instruments), log-OR per 1.0 beta-value. |
+| `n_snps_p_threshold` | Regional SNPs with meta mQTL p < 1e-4 that are matched to the GWAS. |
+| `n_snps_used` | SNPs left after the EUR-panel filter and the r² < 0.9 prune. |
+| `n_components` | Principal components kept (99% of the weighted-LD variance). |
+| `pca_ivw_b`, `pca_ivw_se`, `pca_ivw_p` | PCA-IVW estimate (same scale as `b`); SE is random-effects (fixed-effect SE × max(1, residual SE)). |
+| `pca_ivw_q`, `pca_ivw_q_df`, `pca_ivw_q_p` | Cochran's Q across components, its degrees of freedom (components − 1) and p-value. Small p = one causal effect does not fit the region (a second signal or pleiotropy). Can be inflated at very strong loci by LD-reference mismatch. |
+| `pcgmm_b`, `pcgmm_se`, `pcgmm_p` | PC-GMM estimate (`MendelianRandomization::mr_pcgmm`, robust); NA where the fit failed. |
+| `pcgmm_overdispersion` | PC-GMM's estimated over-dispersion parameter. Unstable at these sample sizes; not interpreted. |
+| `same_direction_pca_ivw` | `sign(pca_ivw_b) == sign(b)`. |
+| `ratio_pca_ivw_to_primary` | `pca_ivw_b / b`. |
+
+---
+
+## Step 14 — `14_godmc.R` → `godmc/` (sensitivity, after step 9)
+
+GoDMC (Min et al. 2021; 27,750 Europeans, whole/cord blood, 450K/EPIC) through its REST API (`http://api.godmc.org.uk/v0.1`); raw responses cached as JSON in `data/external/GoDMC/api/`. GoDMC effects are SD units of rank-transformed, residualised methylation per allele; here they are re-expressed per our ALT allele (palindromic SNPs oriented by frequency, as in step 2). GoDMC cis results include only pairs with p < 1e-5 in at least one cohort.
+
+### `godmc/instruments__{outcome}.tsv.gz` — one row per (CpG, clumped instrument), all tested CpGs
+| Column | Description |
+|---|---|
+| `cpg_id`, `snp_id`, `ref`, `alt`, `eaf` | Our instrument (step 3). |
+| `our_beta_x`, `our_se_x`, `our_F` | Our controls-meta mQTL effect (beta-value per ALT), SE, F. |
+| `beta_y`, `se_y` | GWAS effect per ALT (step 2). |
+| `a1`, `a2`, `a1_frequency` | GoDMC effect allele, other allele, a1 frequency. |
+| `godmc_beta_a1`, `godmc_se`, `godmc_p`, `godmc_n`, `godmc_studies`, `godmc_i2` | GoDMC fixed-effect meta-analysis result (per a1), sample size, number of studies, I². |
+| `found_in_godmc` | The pair is in GoDMC's results. |
+| `sign_to_alt`, `godmc_alleles_ok` | +1/−1 to express the GoDMC effect per our ALT; FALSE if alleles don't match or a palindrome can't be oriented. |
+| `godmc_beta_x` | GoDMC effect per our ALT (SD units). |
+| `same_direction_x` | Same sign as `our_beta_x`. |
+| `is_primary_hit` | CpG is a primary hit. |
+
+### `godmc/three_sample__{outcome}.tsv.gz` — one row per tested CpG
+| Column | Description |
+|---|---|
+| `cpg_id`, `cpg_chr`, `cpg_pos`, `n_iv`, `b`, `se`, `p`, `fdr` | Our step 4 result. |
+| `n_iv_godmc` | Instruments with a usable GoDMC effect. |
+| `b_godmc_x`, `se_godmc_x`, `p_godmc_x`, `fdr_godmc_x` | IVW (Wald for one instrument; multiplicative random effects as step 4) with GoDMC βx and GWAS βY: log-OR per SD of methylation. BH FDR over CpGs with an estimate. For single instruments the p-value equals ours by construction (z = βY / se_Y). |
+| `min_godmc_F` | Smallest GoDMC instrument F (z²). |
+| `is_primary_hit`, `same_direction_mr` | Primary hit; sign agrees with `b`. |
+
+### `godmc/hits__{outcome}.tsv` — one row per primary hit
+| Column | Description |
+|---|---|
+| `cpg_id`, `gene`, `tier`, `iv_group` | From step 9. |
+| (three-sample columns) | As in `three_sample__{outcome}.tsv.gz`. |
+| `iv_found_in_godmc`, `iv_same_direction_x`, `iv_godmc_min_p` | All instruments found; all same direction; strongest GoDMC p. |
+| `lead_snp_id`, `lead_rsid`, `lead_z` | GoDMC's strongest cis SNP for the CpG (by \|z\|; SNPs only, no indels). |
+| `lead_is_our_instrument` | The GoDMC lead is one of our instruments. |
+| `r2_lead_vs_instrument` | 1000G EUR r² between the GoDMC lead and our instrument (the higher one if two). High r² = same signal, different tag. |
+| `b_godmc_lead`, `se_godmc_lead`, `p_godmc_lead` | Wald ratio with the GoDMC lead: GWAS βY / GoDMC βx, both per the lead's a1 (log-OR per SD of methylation). NA if the lead isn't in the GWAS after harmonisation. |
+| `same_direction_lead` | Sign agrees with our `b`. |

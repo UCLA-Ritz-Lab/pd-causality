@@ -76,6 +76,8 @@ Pipeline in `scripts/R/` (run from the repo root with `conda activate pd-qtl`):
 | 10 | `10_mapt.R` | (run before step 9) MAPT H1/H2: instrument LD with the H2 tag (rs8070723), H2-conditional mQTL (exact, in-sample) and GWAS (approximate, 1000G EUR LD), conditional MR and coloc |
 | 11 | `11_shared_instruments.R` | (run before step 9) groups hits whose instruments are the same SNP or in LD r² ≥ 0.8; co-methylation in controls, mQTL–mQTL coloc, independent-instrument count (MVMR feasibility), 450K gene annotation |
 | 12 | `12_probe_snps.R` | (run before step 9) maps each hit's 50-mer probe onto hg19 and lists SNPs inside the probe body; flags hits whose instrument is in LD (r² ≥ 0.8, 1000G EUR) with a probe-body SNP, where the mQTL may be partly a hybridisation artefact |
+| 13 | `13_cis_mr_regional.R` | (sensitivity, after step 9) cis-MR with **correlated regional instruments**: all SNPs in the ±1 Mb window with controls-meta mQTL p < 1e-4, light LD prune (r² < 0.9), LD from 1000G EUR. PCA-IVW (Burgess et al. 2017) with a heterogeneity Q test, and PC-GMM (`MendelianRandomization::mr_pcgmm`) |
+| 14 | `14_godmc.R` | (sensitivity, after step 9) GoDMC (27,750 Europeans, blood) as an external first stage, through its REST API (only public CpG/SNP IDs are sent): (1) instrument replication; (2) three-sample MR with our instruments and GoDMC βx; (3) for the hits, GoDMC's own strongest cis SNP as the instrument, with its 1000G EUR LD to ours |
 
 Design choices:
 - **Exposure.** The primary exposure is the PEG1 + PPMI **controls** mQTL meta-analysis.
@@ -150,6 +152,57 @@ real methylation effect on the same haplotype, so these hits carry a `probe_snp_
 flag. The tier isn't changed. No probe-body SNP sits at the CpG or at the Type I
 extension base, the positions most likely to distort the beta-value.
 
+Regional cis-MR (step 13, added 2026-12-03). A Wald ratio uses one clumped SNP. Here each
+hit is re-estimated from all of its associated regional SNPs, kept correlated and modelled
+with an LD matrix (median 21 SNPs, 16 principal components per CpG). If one causal effect
+explains the CpG–PD link, every component should imply the same ratio. The heterogeneity Q
+test checks this, and it is evidence independent of colocalization:
+
+| Tier | CpGs tested | Same direction as Wald ratio | PCA-IVW p < 0.05 | Heterogeneous (Q p < 0.05) |
+|---|---|---|---|---|
+| A | 4 of 5 (1 has only 2 SNPs) | 4 | 4 | 2 |
+| B | 11 | 11 | 9 | 2 |
+| C | 28 | 28 | 18 | 26 |
+
+- Heterogeneity tracks the coloc tiers. Nearly every tier C CpG is heterogeneous, which
+  fits the colocalization result that their PD and mQTL signals are distinct.
+- The 7-CpG tier B regulatory unit is homogeneous across 18–36 SNPs per CpG (Q p
+  0.24–0.91), with estimates matching the Wald ratios. That is more support than its
+  moderate coloc H4 alone gives.
+- Two tier A calls are heterogeneous:
+  - the coloc.abf-based call at TMEM175, a locus with several known PD signals, where a
+    single-variant coloc can be misled;
+  - one of the fragile 16p11.2 SuSiE calls.
+  These deserve more cautious wording.
+- Caveat: one LD matrix (1000G EUR, n = 503) is used for statistics from other samples.
+  At loci with very large GWAS z-scores, small LD errors can inflate Q. The test is most
+  informative at moderate-signal loci, where the tier A/B hits are. A calibration on
+  non-hit CpGs is pending.
+- PC-GMM agrees in direction wherever it fits (37 of 43). Its over-dispersion estimate is
+  unstable at these sample sizes and is not used.
+
+GoDMC as an external first stage (step 14, added 2026-12-03). GoDMC effects are in SD
+units of rank-transformed methylation, so GoDMC-based estimates are compared with ours by
+direction and significance, and are never pooled with ours.
+- **Instruments replicate almost perfectly.** 96% of our 12,826 instruments are in GoDMC's
+  results; the missing 4% are spread evenly across instrument strength, so they are most
+  likely SNPs absent from GoDMC's SNP set. Of those found, 99.98% have the same direction of
+  effect on methylation, all but 3 reach p < 5×10⁻⁸, and the z-scores correlate at 0.94.
+- **Three-sample MR** (our instruments, GoDMC βx) keeps all 43 testable hits at FDR < 0.05.
+  For a single-SNP Wald ratio, z = βY / se_Y whatever βx is used, so this corrects the
+  effect size for first-stage winner's curse but is not an independent test of the
+  association.
+- **GoDMC's own lead SNP as the instrument** (primary hits). For 30 of 44 hits the GoDMC
+  lead is in high LD (r² ≥ 0.8) with our instrument, so it confirms the same signal with a
+  different tag. 39 of 42 testable hits replicate (same direction, p < 0.05). The 3 that
+  don't are one tier A and two tier B CpGs. For each, GoDMC's lead is in low LD with
+  our instrument (r² 0.04–0.08) and has no PD association (p 0.38–0.62). The CpG's main
+  mQTL in a large sample doesn't track PD, which argues against a causal effect of that
+  CpG. Two of these three also rested only on coloc.abf with a sub-genome-wide GWAS signal,
+  and one was heterogeneous in step 13.
+- Replication with a SNP in the same LD block can't separate a causal CpG from LD
+  confounding, so tier C hits replicate too. Separating them is the job of coloc and step 13.
+
 Crossed replication with in-house GWAS (independent of Nalls). The in-house GWAS have
 fewer than 500 cases, so they test direction, not significance. They use Firth
 logistic regression for every variant, since an ordinary fit gave quasi-separated rare
@@ -208,17 +261,43 @@ These are **nominations, not causal claims**. Phase 1 checklist:
 - [x] MAPT H1/H2 handling (`results/phase1/mapt/`).
 - [x] Coloc-SuSiE with the no-proxy GWAS (sensitivity). Not run for other exposures:
       in-sample LD from PPMI controls (n = 69) is too noisy for SuSiE.
+- [x] Regional cis-MR with correlated instruments (step 13).
+- [ ] Calibrate the step 13 heterogeneity test on non-hit CpGs.
+- [x] GoDMC (n = 27,750, blood mQTL meta-analysis) as an external first stage (step 14).
 - [ ] Optional, not blocking: a larger PEG GWAS. PD status, sex and age are currently
       available only for the 807 methylation-study participants (760 with ancestry PCs,
       645 European), not for all 1,840 genotyped. Data access was scoped to mQTL
       analyses; the full phenotypes could be requested.
 
-### Phase 2: semi-synthetic benchmark (planned)
+Code readability (2026-12-01). All Phase 1 scripts were rewritten for readability: a
+header for each step explaining why it exists, descriptive names, named constants, and
+comments on the reasoning. Each was checked by running the old and new versions side by
+side. Every output data file is byte-identical; only log files differ, by run paths and
+timestamps.
 
-Real genotypes, methylation and covariates, with simulated outcomes. The simulations
-cover known nonlinear and heterogeneous effects, unmeasured confounding, weak
-instruments and pleiotropy. Methods compared: classical MR / 2SLS, DML-IV / DeepIV,
-TabPFN-in-IV, and CausalFM-IV (dichotomised).
+Publication. Phase 1 is being written up as a standalone paper. Phases 2 and 3 will follow
+separately.
+
+### Phase 2: semi-synthetic benchmark (second pass done 2026-12-01)
+
+Real genotypes, methylation and covariates (PEG1, n = 543), with simulated outcomes. The
+simulations cover nonlinear and heterogeneous effects, unmeasured confounding, weak
+instruments, pleiotropy and a control-function violation. Methods compared: 2SLS, DML-IV
+(gradient boosting / TabPFN), a nonparametric control function (gradient boosting /
+TabPFN), and CausalFM-IV on dichotomised data. Design and full results:
+[`docs/phase2_design.md`](docs/phase2_design.md).
+
+Second pass (9 scenarios × 200 replicates):
+- **2SLS** is close to median-unbiased with about 95% coverage in every valid-IV scenario,
+  including weak instruments.
+- **CF-TabPFN** ties 2SLS in the base scenario (RMSE 0.137 vs 0.138) and has lower RMSE
+  under the null, a threshold effect and sex heterogeneity. Under weak instruments it
+  trades bias for variance and is pulled toward the confounded estimate (bias +0.26 with
+  strong confounding). It has no interval yet.
+- **DML** gives no gain over 2SLS. **CF-GBM** and **CausalFM-dichot** leave confounding
+  in (bias +0.12 and +0.21 under the null).
+- No method recovers the simulated sex difference at n ≈ 540.
+- So far, the case for a PFN over 2SLS at these sample sizes is modest.
 
 ### Phase 3: one-sample application (planned)
 
@@ -231,8 +310,8 @@ apply in the other.
 ```
 config/config.example.yaml   paths + thresholds (copy to config.yaml, git-ignored)
 scripts/R/                   Phase 1 MR pipeline (phase1_lib.R + numbered steps)
-scripts/py/                  PFN / CausalFM wrappers (Phase 0 smoke test)
-docs/                        toolkit capabilities, Phase 1 flowchart (phase1_flowchart.md) and output spec (phase1_output_spec.md)
+scripts/py/                  PFN / CausalFM wrappers; Phase 2 simulation (phase2_lib.py, phase2_run.py, phase2_summary.py)
+docs/                        toolkit capabilities, Phase 1 flowchart and output spec, Phase 2 design (phase2_design.md)
 data/                        symlinks to raw + PD-QTLs outputs (git-ignored)
 results/                     all outputs (git-ignored)
 ```

@@ -33,6 +33,9 @@ flowchart TD
     S12["Step 12: probe-body SNPs<br/>flag instruments in LD<br/>with a SNP in the probe"]
     S9["Step 9: results table<br/>evidence tier A / B / C"]
     OUT(["Nominations<br/>44 CpGs in 22 instrument groups<br/>tier A: 5 groups, B: 5, C: 12"])
+    S13["Step 13: regional cis-MR<br/>PCA-IVW / PC-GMM on correlated SNPs<br/>heterogeneity Q (sensitivity)"]
+    GODMC["GoDMC mQTL meta-analysis<br/>n = 27,750 (REST API)"]
+    S14["Step 14: GoDMC first stage<br/>instrument replication, three-sample MR,<br/>GoDMC lead SNP as instrument (sensitivity)"]
 
     MQTL --> S1 --> S2
     GWAS --> S2 --> S3
@@ -48,10 +51,17 @@ flowchart TD
     REF --> S12
     REF --> S11
     S9 --> OUT
+    S5 --> S13
+    REF --> S13
+    OUT -.-> S13
+    GODMC --> S14
+    S4 --> S14
+    OUT -.-> S14
 ```
 
 Mandatory run order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 (steps 1–4 again for the
-crossed pairings) → 10 → 11 → 12 → 9.
+crossed pairings) → 10 → 11 → 12 → 9 → 13 → 14. Steps 13 and 14 are sensitivity
+analyses: they read the tier and instrument group from step 9 but don't change them.
 
 ## 2. Building instruments (steps 1–3)
 
