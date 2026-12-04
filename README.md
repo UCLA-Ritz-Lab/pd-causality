@@ -78,6 +78,8 @@ Pipeline in `scripts/R/` (run from the repo root with `conda activate pd-qtl`):
 | 12 | `12_probe_snps.R` | (run before step 9) maps each hit's 50-mer probe onto hg19 and lists SNPs inside the probe body; flags hits whose instrument is in LD (r² ≥ 0.8, 1000G EUR) with a probe-body SNP, where the mQTL may be partly a hybridisation artefact |
 | 13 | `13_cis_mr_regional.R` | (sensitivity, after step 9) cis-MR with **correlated regional instruments**: all SNPs in the ±1 Mb window with controls-meta mQTL p < 1e-4, light LD prune (r² < 0.9), LD from 1000G EUR. PCA-IVW (Burgess et al. 2017) with a heterogeneity Q test, and PC-GMM (`MendelianRandomization::mr_pcgmm`) |
 | 14 | `14_godmc.R` | (sensitivity, after step 9) GoDMC (27,750 Europeans, blood) as an external first stage, through its REST API (only public CpG/SNP IDs are sent): (1) instrument replication; (2) three-sample MR with our instruments and GoDMC βx; (3) for the hits, GoDMC's own strongest cis SNP as the instrument, with its 1000G EUR LD to ours |
+| 15 | `15_sex_interaction.R` | (sensitivity, after step 9) SNP × sex interaction on methylation for every hit's instrument (controls meta; controls + cases as sensitivity). Tests the first stage only |
+| 16 | `16_eqtl_coloc.R` | (interpretation, after step 9) does each hit's methylation signal share a causal variant with nearby gene expression, and that expression with PD? eQTLGen whole blood (n ≈ 31,700; full cis statistics) with coloc.abf for mQTL–eQTL, eQTL–PD and mQTL–PD on one SNP set, plus the direction chain at the instrument; OneK1K single-cell PBMC credible sets (eQTL Catalogue r7) for cell-type attribution |
 
 Design choices:
 - **Exposure.** The primary exposure is the PEG1 + PPMI **controls** mQTL meta-analysis.
@@ -187,7 +189,20 @@ direction and significance, and are never pooled with ours.
 - **Instruments replicate almost perfectly.** 96% of our 12,826 instruments are in GoDMC's
   results; the missing 4% are spread evenly across instrument strength, so they are most
   likely SNPs absent from GoDMC's SNP set. Of those found, 99.98% have the same direction of
-  effect on methylation, all but 3 reach p < 5×10⁻⁸, and the z-scores correlate at 0.94.
+  effect on methylation, and all but 3 reach p < 5×10⁻⁸.
+- **Instrument strength agrees too.** Our instruments all have |z| ≥ 5.45 (selected at
+  p < 5×10⁻⁸), so a correlation of z across both signs mostly restates the sign agreement
+  (Pearson 0.94). The informative measure is agreement in strength within each sign:
+
+  | ours vs GoDMC | Pearson | Spearman |
+  |---|---|---|
+  | z, all instruments (mostly sign agreement) | 0.94 | 0.96 |
+  | z, positive / negative instruments separately | 0.77 / 0.76 | 0.83 / 0.83 |
+  | \|z\| | 0.77 | 0.83 |
+  | \|z\| / √n (GoDMC n varies by SNP, 5,102–27,750) | 0.80 | 0.87 |
+
+  Our z-scores come from ~300 people (sampling noise ±1 around a median of 9.4) and are
+  inflated by selection, both of which attenuate these correlations.
 - **Three-sample MR** (our instruments, GoDMC βx) keeps all 43 testable hits at FDR < 0.05.
   For a single-SNP Wald ratio, z = βY / se_Y whatever βx is used, so this corrects the
   effect size for first-stage winner's curse but is not an independent test of the
@@ -202,6 +217,51 @@ direction and significance, and are never pooled with ours.
   and one was heterogeneous in step 13.
 - Replication with a SNP in the same LD block can't separate a causal CpG from LD
   confounding, so tier C hits replicate too. Separating them is the job of coloc and step 13.
+
+Sex as an effect modifier of the first stage (step 15, added 2026-12-03). For each hit's
+instrument: methylation ~ dosage × female + mQTL covariates, per cohort, then
+fixed-effect meta-analysis. PPMI's mQTL model had no sex covariate, so sex was added there.
+- **No evidence of modification.** Controls (131 women, 169 men): 0 of 46 instrument–CpG
+  pairs at interaction p < 0.05 (2.3 expected by chance; lowest p = 0.051). Controls +
+  cases (341 / 484): also 0. The women/men first-stage ratio has median 0.88 (controls) and
+  0.95 (all).
+- **Low power.** With 80% power at a Bonferroni threshold the controls can only detect an
+  interaction about 0.84 times the size of the mQTL effect itself (0.55 with cases), i.e. an
+  instrument that barely works in one sex. This is a sensitivity analysis, not a finding.
+- The outcome side wasn't pursued: the sex-stratified PD GWAS (Blauwendraat et al. 2021)
+  found no sex-specific loci and a male–female genetic correlation of 0.88.
+
+Expression as the route from methylation to PD (step 16, added 2026-12-03). Primary
+resource eQTLGen (bulk whole blood, the tissue of our methylation); OneK1K single-cell
+PBMC credible sets for cell types. Coloc priors as step 6 (p12 = 5×10⁻⁶). A CpG–gene pair is
+"consistent with mediation" if methylation–expression, expression–PD and methylation–PD
+all have H4 ≥ 0.8; moderate if the first two have H4 ≥ 0.5.
+- 400 genes tested across the 44 hits (genes with eQTL p < 1e-5 in the CpG's region). 33
+  of 44 hit CpGs share a causal variant with some gene's expression at H4 ≥ 0.5 (26 at ≥ 0.8).
+- **FDFT1 (tier A): all three shared** (H4 0.91 / 0.81 / 0.99). Higher methylation goes
+  with lower FDFT1 expression, and higher FDFT1 expression with higher PD risk (log-OR
+  0.14 per SD), which matches the protective methylation effect (OR 0.64 per 0.1). In
+  OneK1K the instrument tags FDFT1 credible sets in B (naive, memory), CD4 and CD8 effector
+  memory T and NK cells, in line with Hong et al. 2025.
+- **KRTCAP3 unit (tier B): moderate.** All 7 CpGs share a variant with KRTCAP3 expression
+  (H4 0.62–0.94), and KRTCAP3 expression with PD (H4 0.76). Directions again chain up
+  (methylation ↓ expression, expression ↑ risk, methylation protective). The dense 2p23
+  locus also co-regulates SNX17 and EIF2B4, so the gene isn't uniquely identified. OneK1K:
+  CD4 naive and central memory T cells, as in Hong et al.
+- **TMEM175 (tier A) and LMBRD1 (tier B): moderate** (methylation–expression H4 0.64 and
+  0.52, expression–PD 0.75). For TMEM175 the chain matches the risk-raising methylation
+  effect. Neither gene has a OneK1K credible set, so no PBMC cell type can be named.
+- **STX1B / ZNF668 (16p11.2):** methylation and PD each colocalise with a nearby lncRNA
+  (RP11-146F11.1; H4 0.77–0.97 and 0.99), but coloc.abf for methylation–PD stays low
+  (0.05–0.14), so the triangle doesn't close. These were the fragile SuSiE-only calls.
+- **PTCH1 (tier B):** methylation shares a variant with PTCH1 expression (H4 0.94), but
+  expression does not share with PD (H4 0.01). No support for an expression route; PTCH1
+  also failed the GoDMC lead-SNP check.
+- **Tier C behaves as expected.** At SNCA, DGKQ and 17q21 (MAPT) methylation often shares
+  a variant with expression of the local gene (e.g. SNCA H4 1.00), but neither shares with
+  PD (H4 ≈ 0). The methylation–expression signal is real; it's just not the PD signal.
+- One instrument per CpG means this is consistent-with-mediation evidence, not a mediation
+  estimate (multivariable MR isn't identifiable).
 
 Crossed replication with in-house GWAS (independent of Nalls). The in-house GWAS have
 fewer than 500 cases, so they test direction, not significance. They use Firth
@@ -264,6 +324,8 @@ These are **nominations, not causal claims**. Phase 1 checklist:
 - [x] Regional cis-MR with correlated instruments (step 13).
 - [ ] Calibrate the step 13 heterogeneity test on non-hit CpGs.
 - [x] GoDMC (n = 27,750, blood mQTL meta-analysis) as an external first stage (step 14).
+- [x] Sex × instrument interaction on the first stage (step 15): null, low power.
+- [x] Expression integration: eQTLGen coloc and OneK1K cell types (step 16).
 - [ ] Optional, not blocking: a larger PEG GWAS. PD status, sex and age are currently
       available only for the 807 methylation-study participants (760 with ancestry PCs,
       645 European), not for all 1,840 genotyped. Data access was scoped to mQTL

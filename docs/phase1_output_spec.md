@@ -532,3 +532,54 @@ GoDMC (Min et al. 2021; 27,750 Europeans, whole/cord blood, 450K/EPIC) through i
 | `r2_lead_vs_instrument` | 1000G EUR r² between the GoDMC lead and our instrument (the higher one if two). High r² = same signal, different tag. |
 | `b_godmc_lead`, `se_godmc_lead`, `p_godmc_lead` | Wald ratio with the GoDMC lead: GWAS βY / GoDMC βx, both per the lead's a1 (log-OR per SD of methylation). NA if the lead isn't in the GWAS after harmonisation. |
 | `same_direction_lead` | Sign agrees with our `b`. |
+
+## Step 15 — `15_sex_interaction.R` → `sex_interaction/` (sensitivity, after step 9)
+
+Model per cohort and (hit CpG, instrument SNP): methylation ~ ALT dosage + female + dosage × female + mQTL covariates (PEG's own `Female` covariate is not entered twice; PPMI sex from Demographics, `SEX` 0 = female). Effects per the instrument's ALT allele (controls meta); a cohort with swapped REF/ALT is flipped, other alleles dropped.
+
+### `sex_interaction/per_cohort.tsv` — one row per (cohort, CpG, instrument)
+| Column | Description |
+|---|---|
+| `cpg_id`, `snp_id`, `cohort` | Pair and cohort (PEG1/PPMI controls and cases). |
+| `beta_male`, `se_male`, `beta_female`, `se_female` | First-stage effect in each sex (beta-value per ALT). |
+| `beta_int`, `se_int`, `p_int` | Interaction (female − male). |
+| `eaf_female`, `eaf_male`, `n_female`, `n_male` | ALT frequency and counts per sex. |
+
+### `sex_interaction/meta.tsv` — one row per (analysis, CpG, instrument)
+| Column | Description |
+|---|---|
+| `analysis` | `controls` (primary) or `controls_and_cases`. |
+| `gene`, `tier`, `iv_group` | From step 9. |
+| `beta_male` … `se_int`, `p_int` | Fixed-effect inverse-variance meta of the per-cohort values. |
+| `q_int_p` | Cochran's Q p for between-cohort heterogeneity of the interaction. |
+| `fdr_int` | BH FDR over the pairs, within analysis. |
+| `ratio_female_to_male` | `beta_female / beta_male`. |
+| `detectable_int_fraction` | Smallest \|interaction\| detectable with 80% power at Bonferroni α, as a fraction of the mean of the two sex-specific effects. |
+
+## Step 16 — `16_eqtl_coloc.R` → `eqtl/` (interpretation, after step 9)
+
+eQTLGen cis-eQTLs (Võsa et al. 2021; full file `2019-12-11-cis-eQTLsFDR-ProbeLevel-CohortInfoRemoved-BonferroniAdded.txt.gz` and the allele-frequency file, in `data/external/eQTLGen/`; GRCh37). Effects recovered from z as beta = z / √(2p(1−p)(n + z²)), se = 1 / √(2p(1−p)(n + z²)) (SD of expression per allele; Zhu et al. 2016), then oriented to our ALT allele with `harmonise_gwas()`. OneK1K SuSiE credible sets from the eQTL Catalogue release 7 (QTS000038, datasets QTD000606–QTD000629) in `data/external/OneK1K/`; variants matched by rsID through eQTLGen's frequency file (GRCh37), so no liftover.
+
+### `eqtl/eqtlgen_regions.tsv.gz`
+eQTLGen rows with the SNP within ±1 Mb of a hit CpG (cache of the full file; original columns).
+
+### `eqtl/eqtlgen_coloc.tsv` — one row per (hit CpG, gene with eQTL p < 1e-5 in the region)
+| Column | Description |
+|---|---|
+| `cpg_id`, `cpg_chr`, `cpg_pos`, `cpg_gene`, `tier`, `iv_group`, `step6_abf_H4` | From step 9 / step 6. |
+| `gene_id`, `gene_symbol`, `n_snps`, `min_p_e` | eQTLGen gene, SNPs shared by the three datasets, smallest eQTL p in the region. |
+| `H4_methylation_expression`, `H3_methylation_expression`, `top_snp_methylation_expression` | coloc.abf mQTL (controls meta) vs eQTL. |
+| `H4_expression_pd`, `H3_expression_pd` | coloc.abf eQTL vs Nalls 2019 (GCST009325). |
+| `H4_methylation_pd` | coloc.abf mQTL vs PD on the same SNP set. |
+| `iv_snp`, `beta_x`, `beta_e_iv`, `p_e_iv`, `beta_y`, `se_y` | At the (strongest) instrument: methylation, expression (SD) and PD (log-OR) effects per ALT. |
+| `expression_sd_per_0.1_methylation` | 0.1 × `beta_e_iv / beta_x`. |
+| `logor_per_sd_expression`, `se_logor_per_sd_expression` | Wald ratio of PD on expression. |
+| `call` | `all_three_shared` (all three H4 ≥ 0.8), `moderate` (methylation–expression and expression–PD H4 ≥ 0.5), `methylation_expression_only` (methylation–expression H4 ≥ 0.8), else `no`. |
+
+### `eqtl/onek1k_cell_types.tsv` — one row per (hit CpG, gene with methylation–expression H4 ≥ 0.5, OneK1K cell type, credible set)
+| Column | Description |
+|---|---|
+| `cell_type`, `sample_size`, `cs_id`, `cs_size`, `cs_lead_rsid` | OneK1K credible set for the gene. |
+| `instrument_in_cs` | Our instrument is in the credible set. |
+| `max_r2_instrument`, `pip_of_best_proxy` | Highest 1000G EUR r² between our instrument and a credible-set variant, and that variant's PIP. |
+| `contains_our_signal` | `max_r2_instrument` ≥ 0.8. |

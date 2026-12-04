@@ -36,6 +36,9 @@ flowchart TD
     S13["Step 13: regional cis-MR<br/>PCA-IVW / PC-GMM on correlated SNPs<br/>heterogeneity Q (sensitivity)"]
     GODMC["GoDMC mQTL meta-analysis<br/>n = 27,750 (REST API)"]
     S14["Step 14: GoDMC first stage<br/>instrument replication, three-sample MR,<br/>GoDMC lead SNP as instrument (sensitivity)"]
+    S15["Step 15: SNP × sex interaction<br/>on the first stage (sensitivity)"]
+    EQTL["eQTLGen whole-blood cis-eQTLs (n ≈ 31,700)<br/>OneK1K PBMC credible sets (24 cell types)"]
+    S16["Step 16: mQTL–eQTL–PD coloc<br/>direction chain, cell types (interpretation)"]
 
     MQTL --> S1 --> S2
     GWAS --> S2 --> S3
@@ -57,11 +60,17 @@ flowchart TD
     GODMC --> S14
     S4 --> S14
     OUT -.-> S14
+    S5 --> S15
+    OUT -.-> S15
+    EQTL --> S16
+    S5 --> S16
+    REF --> S16
+    OUT -.-> S16
 ```
 
 Mandatory run order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 (steps 1–4 again for the
-crossed pairings) → 10 → 11 → 12 → 9 → 13 → 14. Steps 13 and 14 are sensitivity
-analyses: they read the tier and instrument group from step 9 but don't change them.
+crossed pairings) → 10 → 11 → 12 → 9 → 13 → 14 → 15 → 16. Steps 13–15 are sensitivity
+analyses and step 16 is interpretation: they read the tier and instrument group from step 9 but don't change them.
 
 ## 2. Building instruments (steps 1–3)
 
