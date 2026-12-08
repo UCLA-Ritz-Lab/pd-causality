@@ -14,7 +14,13 @@
 # ------------
 # The raw estimate is the log-OR of PD per 1-unit increase in methylation beta-value, i.e.
 # going from 0% to 100% methylated. That is not a biologically meaningful change, so we
-# also report the odds ratio per 0.1 beta-value (10 percentage points).
+# report two rescaled odds ratios:
+#   or_per_sd   per SD of the CpG's methylation in the mQTL samples (step 4a; pooled
+#               within-cohort SD for meta-analysed exposures). The headline scale: it is
+#               invariant to linear rescaling of beta (array normalisation), and it makes
+#               CpGs with very different variability comparable.
+#   or_per_0.1  per 0.1 beta-value (10 percentage points); secondary.
+# Rescaling doesn't change z or p. The SD is treated as fixed (no added uncertainty).
 # The outcome is binary and these are ratio methods, so estimates are on the log-OR scale.
 # ORs are non-collapsible, and this is a population-averaged two-sample estimate.
 #
@@ -39,6 +45,7 @@
 # exposure x outcome analysis (one analysis = one instrument file).
 #
 # Inputs:  results/phase1/instruments/{exposure}__{outcome}.tsv.gz   (step 3)
+#          results/phase1/methylation_sd/{cohort}.tsv.gz              (step 4a)
 # Outputs: results/phase1/mr/{exposure}__{outcome}.tsv.gz            (one row per CpG)
 #          results/phase1/mr/summary.tsv                             (one row per analysis)
 # Usage:   Rscript scripts/R/04_mr.R
@@ -178,6 +185,22 @@ variance_explained_in_pd_liability <- function(beta_log_or, effect_allele_freque
 # One analysis = one instrument file = one exposure (mQTL cohort) x outcome (GWAS) pair.
 # Writes the per-CpG table and returns one summary row.
 # -----------------------------------------------------------------------------
+# Methylation SD for an exposure dataset (step 4a). One cohort: its SD. Several cohorts
+# (meta-analysis): the pooled within-cohort SD, sqrt( sum (n_k - 1) sd_k^2 / sum (n_k - 1) ),
+# over the cohorts that measure the CpG.
+# -----------------------------------------------------------------------------
+methylation_sd_for_exposure <- function(exposure_name) {
+  cohorts <- config$exposures[[exposure_name]]$cohorts
+  per_cohort <- rbindlist(lapply(cohorts, function(cohort_name) {
+    sd_file <- out_path(config, "methylation_sd", paste0(cohort_name, ".tsv.gz"))
+    if (!file.exists(sd_file)) stop("Missing ", sd_file, " - run scripts/R/04a_methylation_sd.R first.")
+    fread(sd_file, select = c("cpg_id", "n", "sd"))
+  }))
+  per_cohort[, .(methylation_sd = sqrt(sum((n - 1) * sd^2) / sum(n - 1))), by = cpg_id]
+}
+
+
+# -----------------------------------------------------------------------------
 run_mr_for_instrument_file <- function(instrument_file) {
   # File names are "{exposure}__{outcome}.tsv.gz", e.g. "ppmi_controls__nalls2019.tsv.gz".
   analysis_name <- sub("\\.tsv\\.gz$", "", basename(instrument_file))
@@ -215,9 +238,14 @@ run_mr_for_instrument_file <- function(instrument_file) {
     c(mr_result, instrument_description)
   }, by = cpg_id]
 
-  # Test statistics and odds ratios per 0.1 beta-value with 95% CI.
+  # Test statistics, and odds ratios per SD and per 0.1 beta-value with 95% CI.
   per_cpg[, z := b / se]
   per_cpg[, p := 2 * pnorm(-abs(z))]
+  per_cpg <- merge(per_cpg, methylation_sd_for_exposure(exposure_name), by = "cpg_id", all.x = TRUE)
+  stopifnot(!anyNA(per_cpg$methylation_sd))
+  per_cpg[, or_per_sd    := exp(methylation_sd * b)]
+  per_cpg[, or_per_sd_lo := exp(methylation_sd * (b - Z_FOR_95_PERCENT_CI * se))]
+  per_cpg[, or_per_sd_hi := exp(methylation_sd * (b + Z_FOR_95_PERCENT_CI * se))]
   per_cpg[, or_per_0.1    := exp(METHYLATION_STEP_FOR_OR * b)]
   per_cpg[, or_per_0.1_lo := exp(METHYLATION_STEP_FOR_OR * (b - Z_FOR_95_PERCENT_CI * se))]
   per_cpg[, or_per_0.1_hi := exp(METHYLATION_STEP_FOR_OR * (b + Z_FOR_95_PERCENT_CI * se))]
@@ -236,6 +264,7 @@ run_mr_for_instrument_file <- function(instrument_file) {
   per_cpg[, outcome := outcome_name]
   setcolorder(per_cpg, c("exposure", "outcome", "cpg_id", "cpg_chr", "cpg_pos", "method", "n_iv",
                          "b", "se", "z", "p", "fdr", "p_bonf",
+                         "methylation_sd", "or_per_sd", "or_per_sd_lo", "or_per_sd_hi",
                          "or_per_0.1", "or_per_0.1_lo", "or_per_0.1_hi"))
   fwrite(per_cpg, out_path(config, "mr", paste0(analysis_name, ".tsv.gz")), sep = "\t")
 

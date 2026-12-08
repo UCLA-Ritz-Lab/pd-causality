@@ -10,6 +10,9 @@
 #   3. Statistics helpers          neglog10p_z(), z_for_p()
 #   4. Alleles and harmonisation   complement(), is_palindromic(), read_gwas(), harmonise_gwas()
 #   5. Regions needing caution     FLAG_REGIONS, flag_region()
+#   6. Intensity call rule         call_intensity_pattern()
+#   7. Individual-level mQTL data  read_gz_header(), read_gz_rows(), align_mqtl_samples(),
+#                                  fit_regional_mqtl()
 # =============================================================================
 
 suppressPackageStartupMessages({
@@ -216,4 +219,181 @@ call_intensity_pattern <- function(mean_beta, beta_effect, beta_p, total_fold, t
                  total_significant,             "artefact_like",
                  beta_p < alpha,                "methylation_like",
                  default =                      "unclear"))
+}
+
+
+# -----------------------------------------------------------------------------
+# 7. Individual-level mQTL data (steps 4a, 5, 21)
+# -----------------------------------------------------------------------------
+# These read the prepared PD-QTLs mQTL inputs (results/{PIPE}/datasets/{cohort}/...)
+# and return summary statistics only. Nothing individual-level is written or printed.
+
+# Column names from the first line of a gzipped table.
+read_gz_header <- function(table_file, separator) {
+  connection <- gzcon(file(table_file, "rb"))
+  on.exit(close(connection))
+  trimws(strsplit(readLines(connection, n = 1), separator)[[1]])
+}
+
+# The header plus the rows whose first field is in `keys`. The filtering is done by awk
+# before R reads anything, so only the needed rows of a multi-GB file are loaded.
+read_gz_rows <- function(table_file, keys, separator) {
+  key_file <- tempfile()
+  writeLines(keys, key_file)
+  on.exit(unlink(key_file))
+  shell_command <- sprintf("zcat %s | awk -F'%s' 'NR==FNR{k[$1]=1; next} FNR==1 || ($1 in k)' %s -",
+                           shQuote(table_file), separator, key_file)
+  rows <- fread(cmd = shell_command, header = TRUE, sep = separator, colClasses = list(character = 1))
+  setnames(rows, read_gz_header(table_file, separator))
+  rows
+}
+
+# The people analysed in a cohort's mQTL run: methylation AND covariates AND genotypes,
+# matched through id_map.csv. Returns the file paths, the aligned ID table, and the
+# covariate matrix (people x covariates) in the aligned order.
+align_mqtl_samples <- function(config, cohort_name) {
+  cohort <- config$cohorts[[cohort_name]]
+  dataset_dir <- pdqtl_path(config, cohort$pipeline, "datasets", cohort_name)
+  methylation_file <- file.path(dataset_dir, "methylation.csv.gz")
+  genotype_file <- pdqtl_path(config, cohort$pipeline, "genotypes", paste0(cohort_name, ".geno.tsv.gz"))
+
+  # covariates.csv: one row per covariate, one column per person
+  covariates <- read.csv(file.path(dataset_dir, "covariates.csv"), row.names = 1, check.names = FALSE)
+  colnames(covariates) <- sub("^X", "", trimws(colnames(covariates)))
+
+  # id_map.csv links the methylation ID (column 1) to the genotype ID (column 2):
+  # PEG: Pegid, GWAS_ID;  PPMI: PATNO, plink_iid
+  id_map <- read.csv(file.path(dataset_dir, "id_map.csv"), colClasses = "character")
+  methylation_id_column <- names(id_map)[1]
+  genotype_id_column <- names(id_map)[2]
+
+  methylation_ids <- read_gz_header(methylation_file, ",")[-1]
+  genotype_ids <- read_gz_header(genotype_file, "\t")[-1]
+  aligned <- id_map[id_map[[methylation_id_column]] %in% methylation_ids &
+                    id_map[[methylation_id_column]] %in% colnames(covariates) &
+                    id_map[[genotype_id_column]] %in% genotype_ids, ]
+  stopifnot(nrow(covariates) == cohort$n_cov,
+            !anyDuplicated(aligned[[methylation_id_column]]),
+            !anyDuplicated(aligned[[genotype_id_column]]))
+
+  covariate_matrix <- t(as.matrix(covariates[, aligned[[methylation_id_column]], drop = FALSE]))
+  storage.mode(covariate_matrix) <- "double"
+  list(cohort = cohort, methylation_file = methylation_file, genotype_file = genotype_file,
+       methylation_ids = aligned[[methylation_id_column]], genotype_ids = aligned[[genotype_id_column]],
+       n_samples = nrow(aligned), covariates = covariate_matrix)
+}
+
+# Untruncated cis-mQTL statistics: every SNP within +-window_bp of each CpG in `cpgs`,
+# fitted with exactly the PD-QTLs model (methylation beta-value ~ ALT dosage + covariates,
+# MatrixEQTL modelLINEAR) on the same prepared inputs.
+#
+# Algebra (as MatrixEQTL): residualise methylation y and dosage g on [intercept +
+# covariates] (Frisch-Waugh-Lovell), then
+#   beta = <g~, y~> / <g~, g~>,  r = cor(g~, y~),  df = n - 2 - n_cov,
+#   t = r * sqrt(df / (1 - r^2)),  se = |beta / t|.
+#
+# The result is validated against the PD-QTLs truncated cis file on the pairs both contain
+# (relative difference in t must be < 1e-3). This also catches stale genotype matrices
+# (see CLAUDE.md), because a sign or sample-order error breaks the agreement.
+# Returns list(statistics = one row per CpG-SNP pair, validation = one-row table).
+fit_regional_mqtl <- function(config, cohort_name, cpgs, window_bp = 1e6) {
+  samples <- align_mqtl_samples(config, cohort_name)
+  pipeline <- samples$cohort$pipeline
+  degrees_of_freedom <- samples$n_samples - 2 - samples$cohort$n_cov
+  logmsg("  %s: aligned samples %d (config n_samples %d)", cohort_name, samples$n_samples, samples$cohort$n_samples)
+
+  # Residualising on [intercept + covariates]: with Q an orthonormal basis of that design,
+  # the residual of any matrix M is M - Q Q'M.
+  covariate_basis <- qr.Q(qr(cbind(1, samples$covariates)))
+  residualise <- function(matrix_samples_by_variables) {
+    matrix_samples_by_variables - covariate_basis %*% crossprod(covariate_basis, matrix_samples_by_variables)
+  }
+
+  # --- Methylation of the requested CpGs (samples x CpGs) ----------------------
+  methylation_rows <- read_gz_rows(samples$methylation_file, cpgs, ",")
+  methylation <- t(as.matrix(methylation_rows[, samples$methylation_ids, with = FALSE]))
+  colnames(methylation) <- methylation_rows[[1]]
+  stopifnot(!anyNA(methylation))
+  methylation_residual <- residualise(methylation)
+  logmsg("  CpGs on this array: %d of %d", ncol(methylation), length(cpgs))
+
+  # --- SNPs in each CpG's window ------------------------------------------------
+  cpg_windows <- fread(pdqtl_path(config, samples$cohort$probes), colClasses = "character")[cpg_id %in% colnames(methylation)]
+  cpg_windows[, `:=`(lo = as.integer(pos) - window_bp, hi = as.integer(pos) + window_bp)]
+
+  snp_positions <- fread(pdqtl_path(config, pipeline, "positions", "snp_positions.csv"), colClasses = "character")
+  setnames(snp_positions, 1:3, c("snp_id", "chr", "pos"))
+  snp_positions[, pos := as.integer(pos)]
+  # PPMI's snp_positions.csv repeats ~2k chr:pos IDs (multiallelic sites). The genotype
+  # matrix has one record per position, so one row per ID is all that can be tested.
+  snp_positions <- unique(snp_positions, by = "snp_id")
+
+  # every (CpG, SNP) pair with the SNP inside the CpG's window (non-equi join)
+  window_pairs <- snp_positions[cpg_windows, on = .(chr, pos >= lo, pos <= hi), nomatch = NULL,
+                                .(cpg_id = i.cpg_id, snp_id = x.snp_id, snp_pos = x.pos, cpg_pos = as.integer(i.pos))]
+  window_snps <- unique(window_pairs$snp_id)
+  logmsg("  window SNPs: %s; SNP-CpG pairs: %s", format(length(window_snps), big.mark = ","),
+         format(nrow(window_pairs), big.mark = ","))
+
+  # --- Dosages of the window SNPs (samples x SNPs) ------------------------------
+  genotype_rows <- read_gz_rows(samples$genotype_file, window_snps, "\t")
+  stopifnot(!anyDuplicated(genotype_rows[[1]]))
+  dosage <- as.matrix(genotype_rows[, samples$genotype_ids, with = FALSE])
+  rownames(dosage) <- genotype_rows[[1]]
+  rm(genotype_rows)
+  gc(verbose = FALSE)
+  dosage <- t(dosage)
+
+  # missing dosages: impute the SNP's mean (as MatrixEQTL does)
+  if (anyNA(dosage)) {
+    snp_means <- colMeans(dosage, na.rm = TRUE)
+    missing_cells <- which(is.na(dosage), arr.ind = TRUE)
+    dosage[missing_cells] <- snp_means[missing_cells[, 2]]
+  }
+  alt_allele_frequency <- colMeans(dosage) / 2
+  dosage_residual <- residualise(dosage)
+  dosage_sum_of_squares <- colSums(dosage_residual^2)
+
+  # --- Association statistics, CpG by CpG ----------------------------------------
+  pair_statistics <- window_pairs[snp_id %in% colnames(dosage)][, {
+    snp_columns <- match(snp_id, colnames(dosage))
+    y <- methylation_residual[, cpg_id[1]]
+    cross_product <- as.vector(crossprod(dosage_residual[, snp_columns, drop = FALSE], y))
+    beta <- cross_product / dosage_sum_of_squares[snp_columns]
+    correlation <- cross_product / sqrt(dosage_sum_of_squares[snp_columns] * sum(y^2))
+    t_statistic <- correlation * sqrt(degrees_of_freedom / (1 - correlation^2))
+    .(snp_id,
+      dist_bp = snp_pos - cpg_pos,
+      beta    = beta,
+      se      = abs(beta / t_statistic),
+      t       = t_statistic,
+      p       = 2 * pt(-abs(t_statistic), degrees_of_freedom),
+      eaf     = alt_allele_frequency[snp_columns])
+  }, by = cpg_id]
+  # monomorphic SNPs give t = NaN
+  pair_statistics <- pair_statistics[is.finite(t)]
+  pair_statistics[, `:=`(cohort = cohort_name, n = samples$n_samples)]
+
+  # --- Validate against the PD-QTLs cis file on the pairs both contain ------------
+  cis_file <- pdqtl_path(config, pipeline, "mqtl", cohort_name, "cis_mqtls.txt.gz")
+  cpg_key_file <- tempfile()
+  writeLines(colnames(methylation), cpg_key_file)
+  cis <- fread(cmd = sprintf("zcat %s | awk -F'\\t' 'NR==FNR{k[$1]=1; next} FNR==1 || ($2 in k)' %s -",
+                             shQuote(cis_file), cpg_key_file),
+               colClasses = list(character = 1:2))
+  unlink(cpg_key_file)
+  cis[, SNP := sub(":[ACGT]+:[ACGT]+$", "", SNP)]
+  shared <- merge(pair_statistics, cis, by.x = c("cpg_id", "snp_id"), by.y = c("gene", "SNP"), suffixes = c("", ".cis"))
+  validation <- data.table(
+    cohort            = cohort_name,
+    n                 = samples$n_samples,
+    shared_pairs      = nrow(shared),
+    cor_beta          = cor(shared$beta, shared$beta.cis),
+    max_abs_diff_beta = max(abs(shared$beta - shared$beta.cis)),
+    cor_t             = cor(shared$t, shared$`t-stat`),
+    max_rel_diff_t    = max(abs(shared$t / shared$`t-stat` - 1)))
+  print(validation)
+  stopifnot(nrow(shared) > 0, validation$max_rel_diff_t < 1e-3)
+
+  list(statistics = pair_statistics, validation = validation)
 }

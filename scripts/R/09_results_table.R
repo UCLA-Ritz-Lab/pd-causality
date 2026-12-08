@@ -46,6 +46,7 @@ lead_instrument <- primary_instruments[order(-neglog10p)][!duplicated(cpg_id),
     iv_bx = beta, iv_F = round(F_stat, 1), iv_dist_bp = dist_bp)]
 
 results <- merge(primary_hits[, .(cpg_id, cpg_chr, cpg_pos, method, n_iv, b, se, p, fdr,
+                                  methylation_sd, or_per_sd, or_per_sd_lo, or_per_sd_hi,
                                   or_per_0.1, or_per_0.1_lo, or_per_0.1_hi, steiger_dir_ok, flag_region)],
                  lead_instrument, by = "cpg_id")
 

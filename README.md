@@ -68,6 +68,7 @@ Pipeline in `scripts/R/` (run from the repo root with `conda activate pd-qtl`):
 | 2 | `02_harmonise_outcome.R` | matches each SNP to the GWAS on chr:pos + alleles (swaps, strand, palindromic SNPs resolved by frequency or dropped, allele-frequency discordance filter) |
 | 3 | `03_clump.R` | greedy LD clumping **separately for each CpG** (r² < 0.001, 1000G EUR) |
 | 4 | `04_mr.R` | Wald ratio (1 instrument), IVW with multiplicative random effects (≥ 2), weighted median and MR-Egger (≥ 3), Steiger direction check, Benjamini–Hochberg FDR across CpGs |
+| 4a | `04a_methylation_sd.R` | (run before step 4) SD of each CpG's methylation in the people analysed in each cohort's mQTL run (and the SD after the mQTL covariates, for comparison with GoDMC), so step 4 can report ORs per SD |
 | 5 | `05_regional_mqtl.R` | refits **untruncated** regional cis-mQTL statistics (±1 Mb) for the MR hits, for colocalization. Same model as PD-QTLs; reproduces its output to machine precision |
 | 6 | `06_coloc.R` | coloc.abf (single causal variant) per hit CpG; p12 = 5×10⁻⁶ (1×10⁻⁵ as sensitivity) |
 | 7 | `07_coloc_susie.R` | coloc-SuSiE (several causal variants): PEG1-controls mQTL with in-sample LD, GWAS with 1000G EUR LD; `07_coloc_susie.R nalls2019_noproxy nalls2019` runs the no-proxy GWAS on the primary hits |
@@ -84,14 +85,18 @@ Pipeline in `scripts/R/` (run from the repo root with `conda activate pd-qtl`):
 | 18 | `18_clean_neighbour_ppmi.R` | (vetting, after 17) the clean neighbouring CpGs read from the PPMI IDATs (probes PPMI's QC had masked): why the probe was masked, detection, 450K/EPIC design match, first stage in PPMI controls and cases, intensity pattern |
 | 19 | `19_pooled_first_stage.R` | (sensitivity, after 4 and 17) first stage of every hit in cases as well as controls: case-vs-control test (IV assumption 6), cases/controls ratio as a winner's-curse check, Wald ratios with the cases-only and pooled first stage |
 | 20 | `20_peg_idat_check.R` | (vetting, after 17–18) steps 17–18 repeated in PEG's raw 450K IDATs: intensity calls for the flagged hits and clean neighbours, raw vs processed beta, adjustment for control-probe PCs |
+| 21 | `21_locus_coloc_by_cohort.R` | (vetting, after 4a, 9 and 17) at loci rescued by a clean neighbour in step 17: every CpG within 10 kb associated with the instrument (either array), refitted regionally in each cohort (PEG1 and PPMI, controls and cases) and colocalized with PD. Separates replication in people not used to select the CpG from the discovery sample |
 
 Design choices:
 - **Exposure.** The primary exposure is the PEG1 + PPMI **controls** mQTL meta-analysis.
   Case methylation is measured after diagnosis and treatment, so the first stage may
   differ in cases (CLAUDE.md, assumption 6). Sensitivity exposures: cases meta,
   PEG1 controls alone, PPMI controls alone.
-- **Effect scale.** log-OR of PD per 1.0 change in methylation beta-value. OR per 0.1
-  (10 percentage points) is also reported.
+- **Effect scale.** The raw estimate is the log-OR of PD per 1.0 change in methylation
+  beta-value. The headline is the **OR per SD** of the CpG's methylation in the mQTL
+  samples (step 4a; pooled within-cohort SD for the meta-analysis), which doesn't depend
+  on array normalisation and makes CpGs comparable. The OR per 0.1 beta-value (10
+  percentage points) is reported alongside.
 - **Instrument availability.** Harmonising before clumping means clumping picks among
   SNPs present in the GWAS. That is an availability criterion, not an outcome-p-value
   one. About 2% of exposure SNPs are missing from or dropped by the GWAS
@@ -303,7 +308,7 @@ or high-beta CpG can't show; revised 2026-12-08.)
   allele in PEG and −0.005 in PPMI (about 1.8 SE apart). PEG's processed beta-values are
   about 1.6× the raw ones for this probe (normalisation), and the PEG1 controls where it
   was found are larger than the cases (winner's curse). Control-probe PCs change nothing.
-  Coloc support still comes from PEG1 controls only, and GoDMC has no result for it.
+  GoDMC has no result for it.
 - **OR3A4 leaves the robust core.** Its intensity pattern is an artefact in both cohorts,
   and no clean neighbour carries the signal (an open-sea CpG with no co-methylated
   neighbours).
@@ -317,6 +322,24 @@ Bonferroni correction (7 at p < 0.05, 2.3 expected; KRTCAP3 nominally stronger i
 cases). Wald ratios with the pooled first stage barely move. The FDFT1 gene-body CpG is
 the exception: its cases/controls ratio is 0.58, as expected for a CpG chosen because it
 was strongest in PEG1 controls.
+
+Colocalization at FDFT1 in every cohort (step 21). The locus has 10 CpGs within 10 kb
+associated with the instrument (3 on the 450K, the rest EPIC-only, so measured only in
+PPMI), refitted in each cohort:
+- **The gene-body CpG's coloc replicates in people not used to select it:** PEG1 cases
+  H4 0.90 (PEG1 controls 0.89). Its first stage there is −0.013 vs −0.022, so the Wald
+  OR is stronger, not weaker: 0.70 per SD (0.80 in PEG1 controls). PPMI's processed data
+  don't have it.
+- **Two EPIC-only CpGs in the FDFT1 5′ UTR shore (~1.8 kb from the gene-body CpG) also
+  colocalize, in PPMI cases** (H4 0.90 each, n = 213; 0.73 and 0.04 in PPMI controls,
+  n = 69). This is independent support from another cohort and other probes, but in
+  post-diagnosis methylation and not yet probe-checked (both are in SeSAMe's repeat mask,
+  rmsk15).
+- **The strongest methylation signal at the locus is a different variant.** CpGs at the
+  second FDFT1 promoter, ~6.5 kb from the TSS, have the largest mQTLs in every cohort
+  (up to −0.11 per allele) but H3 0.75–0.80 wherever n ≥ 213. In PPMI controls
+  (n = 69) coloc can't tell them apart (H4 up to 0.93), so single-cohort coloc in
+  69 people isn't evidence either way.
 
 Crossed replication with in-house GWAS (independent of Nalls). The in-house GWAS have
 fewer than 500 cases, so they test direction, not significance. They use Firth

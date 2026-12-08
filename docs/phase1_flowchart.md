@@ -20,7 +20,8 @@ flowchart TD
     S1["Step 1: exposure candidates<br/>cis pairs p < 5e-8, probe-SNP filter"]
     S2["Step 2: harmonise to GWAS<br/>alleles, strand, palindromes"]
     S3["Step 3: clump per CpG<br/>r² < 0.001"]
-    S4["Step 4: MR per CpG<br/>Wald / IVW, Steiger, BH FDR"]
+    S4A["Step 4a: methylation SD<br/>per CpG and cohort"]
+    S4["Step 4: MR per CpG<br/>Wald / IVW, Steiger, BH FDR<br/>OR per SD and per 0.1"]
     HIT{"FDR < 0.05?"}
     STOP1(["not nominated<br/>12,734 CpGs"])
     S5["Step 5: regional mQTL refit<br/>±1 Mb, untruncated"]
@@ -45,10 +46,12 @@ flowchart TD
     PEGIDAT["PEG raw arrays (IDATs)"]
     S20["Step 20: steps 17-18 in<br/>PEG IDATs (vetting)"]
     S19["Step 19: first stage in cases<br/>(sensitivity)"]
+    S21["Step 21: locus CpGs, coloc<br/>in every cohort (vetting)"]
 
     MQTL --> S1 --> S2
     GWAS --> S2 --> S3
     REF --> S3 --> S4 --> HIT
+    IND --> S4A --> S4
     HIT -- "no" --> STOP1
     HIT -- "yes: 44 CpGs" --> S5
     IND --> S5 --> S6 --> S7 --> S9
@@ -81,11 +84,14 @@ flowchart TD
     S17 --> S20
     PEGIDAT --> S20
     OUT -.-> S19
+    S17 --> S21
+    S4A --> S21
+    IND --> S21
 ```
 
-Mandatory run order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 (steps 1–4 again for the
-crossed pairings) → 10 → 11 → 12 → 9 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20. Steps 13–15 and 19 are
-sensitivity analyses, step 16 is interpretation and steps 17, 18 and 20 vetting: they read the tier and instrument group from step 9 but don't change them.
+Mandatory run order: 1 → 2 → 3 → 4a → 4 → 5 → 6 → 7 → 8 (steps 1–4 again for the
+crossed pairings) → 10 → 11 → 12 → 9 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20 → 21. Steps 13–15 and 19 are
+sensitivity analyses, step 16 is interpretation and steps 17, 18, 20 and 21 vetting: they read the tier and instrument group from step 9 but don't change them.
 
 ## 2. Building instruments (steps 1–3)
 

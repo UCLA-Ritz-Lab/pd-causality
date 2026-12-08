@@ -13,7 +13,7 @@ Column-by-column description of every file Phase 1 writes under `results/phase1/
 | Effect allele | **ALT** (from the HRC-imputed `.pvar`) for every mQTL and harmonised GWAS effect. `eaf` = ALT allele frequency. |
 | mQTL `beta` | Change in methylation **beta-value** (0–1 scale) per ALT allele. |
 | GWAS `beta_y` | log-OR of PD per ALT allele. |
-| MR `b` | log-OR of PD per 1.0 change in methylation beta-value. `or_per_0.1` = exp(0.1·b) is the OR per 10 percentage points. |
+| MR `b` | log-OR of PD per 1.0 change in methylation beta-value. `or_per_sd` = exp(sd·b) is the OR per SD of methylation (headline; sd from step 4a), `or_per_0.1` = exp(0.1·b) the OR per 10 percentage points (secondary). |
 | `{exposure}__{outcome}` | File-name pattern for an analysis ("combo"), e.g. `meta_controls__nalls2019`. |
 | `flag_region` | Long-range-LD / pleiotropy-prone region the SNP or CpG lies in: `MAPT_17q21.31` (17:43.4–44.9 Mb), `HLA`, `GBA1` (1:154.2–156.2 Mb), `LRRK2` (12:39.6–41.8 Mb); empty/NA otherwise. |
 | `fdr` | Benjamini–Hochberg across CpGs within one exposure × outcome analysis. |
@@ -128,6 +128,16 @@ One row per instrument (SNP) per CpG after greedy LD clumping **within each CpG*
 
 ---
 
+## Step 4a — `04a_methylation_sd.R` → `methylation_sd/` (before step 4)
+
+### `methylation_sd/{cohort}.tsv.gz` — one row per CpG on the cohort's array
+| Column | Description |
+|---|---|
+| `cpg_id` | CpG. |
+| `n` | People analysed in the cohort's mQTL run (methylation ∩ covariates ∩ genotypes). |
+| `mean`, `sd` | Mean and SD of the methylation beta-value. `sd` is the per-SD scale of step 4. |
+| `sd_residual` | SD after regressing out the mQTL covariates (df n − 1 − n_cov). For comparison with GoDMC's per-SD scale only. |
+
 ## Step 4 — `04_mr.R` → `mr/`
 
 ### `mr/{exposure}__{outcome}.tsv.gz` — MR estimate per CpG
@@ -139,7 +149,9 @@ One row per instrument (SNP) per CpG after greedy LD clumping **within each CpG*
 | `n_iv` | Instruments used. |
 | `b`, `se`, `z`, `p` | MR estimate (log-OR per 1.0 beta-value), SE, z, two-sided p. Wald SE is first-order (se_y / \|bx\|). |
 | `fdr`, `p_bonf` | BH FDR and Bonferroni p across CpGs in this analysis. |
-| `or_per_0.1`, `or_per_0.1_lo`, `or_per_0.1_hi` | OR per 0.1 beta-value with 95% CI. |
+| `methylation_sd` | SD of the CpG's methylation (step 4a): the cohort's SD, or for meta exposures the pooled within-cohort SD sqrt(Σ(n_k−1)sd_k² / Σ(n_k−1)). Treated as fixed. |
+| `or_per_sd`, `or_per_sd_lo`, `or_per_sd_hi` | OR per SD of methylation with 95% CI (headline scale). |
+| `or_per_0.1`, `or_per_0.1_lo`, `or_per_0.1_hi` | OR per 0.1 beta-value with 95% CI (secondary). |
 | `se_2nd` | Second-order Wald SE (adds exposure uncertainty); Wald only. |
 | `Q`, `Q_p` | Cochran's Q heterogeneity across instruments (≥ 2). |
 | `b_wm`, `se_wm` | Weighted median (≥ 3 instruments). |
@@ -167,6 +179,8 @@ One row per instrument (SNP) per CpG after greedy LD clumping **within each CpG*
 ---
 
 ## Step 5 — `05_regional_mqtl.R` → `regional_mqtl/`
+
+The refit and its validation are `fit_regional_mqtl()` in `phase1_lib.R`, shared with step 21.
 
 ### `regional_mqtl/{cohort}.tsv.gz` — untruncated regional mQTL statistics
 Every SNP within ±1 Mb of each target CpG (CpGs with FDR < 0.05 in any `*__nalls2019` MR), refitted with the PD-QTLs model. Cohorts: `peg1_controls`, `peg1_cases`, `ppmi_controls`, `ppmi_cases`.
@@ -276,7 +290,7 @@ PLINK2 Firth-penalised logistic for every variant (an ordinary fit with Firth on
 | Column | Description |
 |---|---|
 | `cpg_id`, `cpg_chr`, `cpg_pos` | CpG. |
-| `method`, `n_iv`, `b`, `se`, `p`, `fdr`, `or_per_0.1`, `or_per_0.1_lo`, `or_per_0.1_hi`, `steiger_dir_ok`, `flag_region` | From the primary MR file (step 4). |
+| `method`, `n_iv`, `b`, `se`, `p`, `fdr`, `methylation_sd`, `or_per_sd`, `or_per_sd_lo`, `or_per_sd_hi`, `or_per_0.1`, `or_per_0.1_lo`, `or_per_0.1_hi`, `steiger_dir_ok`, `flag_region` | From the primary MR file (step 4). |
 | `iv_snp`, `iv_ref`, `iv_alt`, `iv_eaf` | Strongest instrument and its alleles / ALT frequency. |
 | `iv_bx`, `iv_F`, `iv_dist_bp` | Its mQTL beta, F-statistic, and distance to the CpG. |
 
@@ -644,3 +658,26 @@ Steps 17–18 repeated in PEG's raw 450K IDATs (shared by the PEG team; particip
 
 ### `probe_artefact/peg_intensity_calls.tsv` — one row per (probe, SNP)
 Targets with their probe SNP and clean neighbours with both instruments; columns and rule as `intensity_calls.tsv` (Bonferroni over targets).
+
+## Step 21 — `21_locus_coloc_by_cohort.R` → `locus_coloc/` (vetting, after steps 4a, 9 and 17)
+
+Targets: step 17 targets whose clean neighbour colocalised with expression and PD (all three H4 ≥ 0.8), read from step 17's outputs. Locus CpGs: the target, its clean neighbour(s), and every CpG within ±10 kb of the target associated with the target's instrument at p < 1e-5 in any cohort's PD-QTLs cis file (450K or EPIC). Each cohort (peg1_controls, peg1_cases, ppmi_controls, ppmi_cases) refits regional statistics (±1 Mb, step 5 model) for the locus CpGs on its array.
+
+### `locus_coloc/coloc_by_cohort.tsv` — one row per (target, locus CpG, cohort)
+| Column | Description |
+|---|---|
+| `gene`, `target_cpg`, `cpg_id` | Locus and CpG. |
+| `role` | `target`, `clean_neighbour` (step 17) or `locus` (other associated CpG). |
+| `distance_from_target_bp` | CpG position minus target position. |
+| `cohort`, `n`, `n_snps` | Cohort, people, SNPs shared with the GWAS after harmonisation. |
+| `used_in_selection` | TRUE if this cohort's data selected the CpG (clean neighbour: step 17's cohort; target: the control cohorts of the primary analysis). FALSE rows are independent replication. |
+| `PP.H3`, `PP.H4`, `PP.H4_p12_1e5` | coloc.abf methylation vs Nalls 2019 (p12 = 5e-6; 1e-5 sensitivity). |
+| `mqtl_lead_snp`, `mqtl_lead_p` | Strongest regional mQTL SNP. |
+| `gwas_lead_snp`, `gwas_lead_p` | Strongest GWAS SNP in the shared SNP set. |
+| `bx_at_gwas_lead`, `p_x_at_gwas_lead` | First stage at the GWAS lead. |
+| `bx_at_iv_snp` | First stage at the target's instrument. |
+| `methylation_sd` | The cohort's SD for the CpG (step 4a). |
+| `or_per_sd_at_gwas_lead`, `or_per_sd_lo`, `or_per_sd_hi`, `or_per_0.1_at_gwas_lead` | Wald ratio at the GWAS lead (first-order SE), per SD and per 0.1 beta-value. |
+
+### `locus_coloc/validation.tsv` — one row per cohort
+Refit vs PD-QTLs cis file on shared pairs, as `regional_mqtl/validation.tsv`.
