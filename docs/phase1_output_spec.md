@@ -583,3 +583,64 @@ eQTLGen rows with the SNP within ±1 Mb of a hit CpG (cache of the full file; or
 | `instrument_in_cs` | Our instrument is in the credible set. |
 | `max_r2_instrument`, `pip_of_best_proxy` | Highest 1000G EUR r² between our instrument and a credible-set variant, and that variant's PIP. |
 | `contains_our_signal` | `max_r2_instrument` ≥ 0.8. |
+
+## Step 17 — `17_probe_artefact.R` → `probe_artefact/` (vetting, after steps 12 and 16)
+
+Targets: primary hits with `probe_snp_ld = TRUE` (step 12); for each, the probe-body SNP with the highest r² with an instrument. Intensities from one baseline PPMI array (Sample_Group `*_BL`) per genotyped participant; per-array normalisation by the median intensity of probes of the same type and colour; Type I: AddressA = unmethylated, AddressB = methylated (one colour); Type II: red = unmethylated, green = methylated. Dosages count ALT.
+
+### `probe_artefact/intensity.tsv` — one row per (target, SNP role, measure)
+| Column | Description |
+|---|---|
+| `gene`, `tier`, `cpg_id`, `probe_type` | Target. |
+| `snp_role`, `snp_id` | `probe_snp` or `iv_snp`. |
+| `measure` | `beta`, `log2_total`, `log2_methylated`, `log2_unmethylated`. |
+| `n`, `effect_per_alt`, `se`, `p` | Linear regression on ALT dosage. |
+| `fold_change_per_alt` | 2^effect for log2 measures. |
+
+### `probe_artefact/intensity_calls.tsv` — one row per target
+Per-allele effects of the probe SNP (fold changes, p), `mean_beta`, and the output of `call_intensity_pattern()` (`phase1_lib.R`), with α Bonferroni over targets: `expected_methylated_fold` and `expected_unmethylated_fold` (what a pure methylation shift of `beta_per_alt` at constant total signal would give: (b + d)/b and (1 − b − d)/(1 − b)), and `call`: `mixed` (total significant, M and U significant in opposite directions), `artefact_like` (total significant otherwise), `methylation_like` (total not significant, beta significant), `unclear` (neither). Revised 2026-12-08; the first version required significant opposite M and U changes, which a low- or high-beta CpG can't show.
+
+### `probe_artefact/neighbours.tsv` — one row per (target, control cohort, array CpG within 5 kb)
+| Column | Description |
+|---|---|
+| `neighbour_cpg`, `distance_bp`, `is_target` | Neighbour and its distance from the target. |
+| `common_snp_near_cpg` | A PPMI-imputed SNP with MAF ≥ 1% within 50 bp of the neighbour CpG (conservative stand-in for a probe SNP). |
+| `iv_beta`, `iv_p` | Neighbour's association with the target's instrument from the PD-QTLs cis file (NA: not in the truncated file, i.e. PPMI p ≥ 1e-3, PEG p ≥ 1e-2). |
+| `cor_with_target` | Co-methylation with the target in that cohort's controls. |
+
+### `probe_artefact/clean_neighbours.tsv` — one row per (target, clean neighbour, MR exposure)
+Clean = no common SNP near the CpG and `iv_p` < 5e-8. Columns: neighbour fields as above; `mr_exposure`, `or_per_0.1`, `mr_p`, `mr_fdr`, `coloc_abf_H4` (steps 4 and 6, every exposure in which it was tested); where step 5 regional statistics exist, a three-trait coloc with the eQTLGen gene that best colocalised with the target in step 16: `eqtl_gene`, `n_snps`, `H4_methylation_expression`, `H4_expression_pd`, `H4_methylation_pd`, and the direction chain at the neighbour's lead mQTL SNP (`lead_snp`, `lead_beta_x`, `lead_beta_e`, `lead_beta_y`, `expression_sd_per_0.1_methylation`, `logor_per_sd_expression`).
+
+## Step 18 — `18_clean_neighbour_ppmi.R` → `probe_artefact/` (vetting, after step 17)
+
+Step 17's clean neighbours read from the PPMI IDATs (PPMI's processed matrix lacks probes in SeSAMe's mask). Baseline arrays as step 17; models use only participants in the PPMI mQTL datasets.
+
+### `probe_artefact/ppmi_neighbour_qc.tsv` — one row per probe (neighbours and their targets)
+`role`; `epic_type`, `hm450_type`, `same_design` (type and probe sequence identical on both manifests); `sesame_mask` (KYCG.EPIC.Mask categories); `snps_within_window` (PPMI-imputed SNPs within 10 bp of the CpG, with European MAF); `detection_rate` (minfi-style detection p < 0.01 from negative controls); `median_bead_count`; `median_beta` (raw intensities).
+
+### `probe_artefact/ppmi_neighbour_first_stage.tsv` — one row per (neighbour, SNP, analysis)
+`snp_role` (`iv_snp`: the target's instrument; `lead_snp`: the neighbour's own lead mQTL SNP); `analysis`: `controls` (raw beta ~ g + mQTL covariates), `controls_and_cases` (+ case), `case_interaction` (term g × case), `intensity_beta` / `intensity_log2_*` (all baseline arrays, unadjusted); `n`, `effect_per_alt`, `se`, `p`, `fold_change_per_alt`; `peg_iv_beta` (PEG processed estimate, for comparison).
+
+### `probe_artefact/ppmi_neighbour_intensity_calls.tsv` — one row per (neighbour, SNP)
+As `intensity_calls.tsv`, Bonferroni over neighbours.
+
+## Step 19 — `19_pooled_first_stage.R` → `pooled_first_stage/` (sensitivity, after steps 4 and 17)
+
+### `pooled_first_stage/per_cohort.tsv` — one row per (pair, cohort)
+`beta_x`, `se`, `n` from methylation ~ ALT dosage + mQTL covariates, in peg1_controls, ppmi_controls, peg1_cases, ppmi_cases (PEG2 not used: unverified).
+
+### `pooled_first_stage/pairs.tsv` — one row per (CpG, instrument)
+Fixed-effect meta-analyses `*_controls`, `*_cases`, `*_controls_and_cases` (beta, se, n, Cochran's Q p); `case_vs_control_p` (z-test); `replication_ratio` (beta cases / beta controls); `F_controls_and_cases`; Wald ratios `or_per_0.1_*` and `wald_p_*` for each first stage (beta_y from step 3, first-order SE), next to `primary_*`. Extra pairs: the FDFT1 gene-body CpG (step 17) with both instruments, first stage only (`tier = extra`).
+
+## Step 20 — `20_peg_idat_check.R` → `probe_artefact/` (vetting, after steps 17–18)
+
+Steps 17–18 repeated in PEG's raw 450K IDATs (shared by the PEG team; participants in the PEG mQTL datasets peg1_controls, peg1_cases, peg2_cases with an array; dosages from the imputed pfile, ALT-coded). Normalisation and detection as step 18.
+
+### `probe_artefact/peg_probe_qc.tsv` — one row per probe
+`role`, `type`, `n_arrays`, `detection_rate`, `median_bead_count`, `median_raw_beta`, `median_processed_beta` (PD-QTLs mQTL input), `cor_raw_processed`.
+
+### `probe_artefact/peg_first_stage.tsv` — one row per (probe, SNP, cohort, analysis)
+`analysis`: `raw_beta` (raw beta ~ g + mQTL covariates), `raw_beta_ctrl_pcs` (+ control-probe PC1, PC2), `processed_beta` (processed beta, same people and covariates), and, with `cohort = all_peg`, `intensity_beta` / `intensity_log2_*` (unadjusted); `n`, `effect_per_alt`, `se`, `p`, `fold_change_per_alt`.
+
+### `probe_artefact/peg_intensity_calls.tsv` — one row per (probe, SNP)
+Targets with their probe SNP and clean neighbours with both instruments; columns and rule as `intensity_calls.tsv` (Bonferroni over targets).

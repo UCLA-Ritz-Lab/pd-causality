@@ -39,6 +39,12 @@ flowchart TD
     S15["Step 15: SNP × sex interaction<br/>on the first stage (sensitivity)"]
     EQTL["eQTLGen whole-blood cis-eQTLs (n ≈ 31,700)<br/>OneK1K PBMC credible sets (24 cell types)"]
     S16["Step 16: mQTL–eQTL–PD coloc<br/>direction chain, cell types (interpretation)"]
+    IDAT["PPMI raw arrays (IDATs)"]
+    S17["Step 17: probe intensities and<br/>clean neighbouring CpGs (vetting)"]
+    S18["Step 18: clean neighbours<br/>in PPMI IDATs (vetting)"]
+    PEGIDAT["PEG raw arrays (IDATs)"]
+    S20["Step 20: steps 17-18 in<br/>PEG IDATs (vetting)"]
+    S19["Step 19: first stage in cases<br/>(sensitivity)"]
 
     MQTL --> S1 --> S2
     GWAS --> S2 --> S3
@@ -66,11 +72,20 @@ flowchart TD
     S5 --> S16
     REF --> S16
     OUT -.-> S16
+    IDAT --> S17
+    S12 --> S17
+    S16 --> S17
+    OUT -.-> S17
+    S17 --> S18
+    IDAT --> S18
+    S17 --> S20
+    PEGIDAT --> S20
+    OUT -.-> S19
 ```
 
 Mandatory run order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 (steps 1–4 again for the
-crossed pairings) → 10 → 11 → 12 → 9 → 13 → 14 → 15 → 16. Steps 13–15 are sensitivity
-analyses and step 16 is interpretation: they read the tier and instrument group from step 9 but don't change them.
+crossed pairings) → 10 → 11 → 12 → 9 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20. Steps 13–15 and 19 are
+sensitivity analyses, step 16 is interpretation and steps 17, 18 and 20 vetting: they read the tier and instrument group from step 9 but don't change them.
 
 ## 2. Building instruments (steps 1–3)
 

@@ -80,6 +80,10 @@ Pipeline in `scripts/R/` (run from the repo root with `conda activate pd-qtl`):
 | 14 | `14_godmc.R` | (sensitivity, after step 9) GoDMC (27,750 Europeans, blood) as an external first stage, through its REST API (only public CpG/SNP IDs are sent): (1) instrument replication; (2) three-sample MR with our instruments and GoDMC βx; (3) for the hits, GoDMC's own strongest cis SNP as the instrument, with its 1000G EUR LD to ours |
 | 15 | `15_sex_interaction.R` | (sensitivity, after step 9) SNP × sex interaction on methylation for every hit's instrument (controls meta; controls + cases as sensitivity). Tests the first stage only |
 | 16 | `16_eqtl_coloc.R` | (interpretation, after step 9) does each hit's methylation signal share a causal variant with nearby gene expression, and that expression with PD? eQTLGen whole blood (n ≈ 31,700; full cis statistics) with coloc.abf for mQTL–eQTL, eQTL–PD and mQTL–PD on one SNP set, plus the direction chain at the instrument; OneK1K single-cell PBMC credible sets (eQTL Catalogue r7) for cell-type attribution |
+| 17 | `17_probe_artefact.R` | (vetting, after step 12) for hits flagged by step 12 (probe-body SNP in LD with the instrument): per-allele effects on raw **probe intensities** from the PPMI IDATs (methylated vs unmethylated signal, total), compared with the change a pure methylation shift would produce, to separate real methylation from hybridisation artefacts; neighbouring CpGs' mQTLs and co-methylation; for clean neighbours (no common SNP near the CpG) carrying the same mQTL, MR, coloc and a three-trait coloc with eQTLGen |
+| 18 | `18_clean_neighbour_ppmi.R` | (vetting, after 17) the clean neighbouring CpGs read from the PPMI IDATs (probes PPMI's QC had masked): why the probe was masked, detection, 450K/EPIC design match, first stage in PPMI controls and cases, intensity pattern |
+| 19 | `19_pooled_first_stage.R` | (sensitivity, after 4 and 17) first stage of every hit in cases as well as controls: case-vs-control test (IV assumption 6), cases/controls ratio as a winner's-curse check, Wald ratios with the cases-only and pooled first stage |
+| 20 | `20_peg_idat_check.R` | (vetting, after 17–18) steps 17–18 repeated in PEG's raw 450K IDATs: intensity calls for the flagged hits and clean neighbours, raw vs processed beta, adjustment for control-probe PCs |
 
 Design choices:
 - **Exposure.** The primary exposure is the PEG1 + PPMI **controls** mQTL meta-analysis.
@@ -263,6 +267,57 @@ all have H4 ≥ 0.8; moderate if the first two have H4 ≥ 0.5.
 - One instrument per CpG means this is consistent-with-mediation evidence, not a mediation
   estimate (multivariable MR isn't identifiable).
 
+Probe artefacts (steps 17, 18 and 20, 2026-12-04 to 12-08). Seven hits have a probe-body
+SNP in LD with their instrument (step 12). In carriers a mismatched probe can change the
+measured beta-value with no change in methylation, and neither coloc nor GoDMC (same
+probe) can detect it. Raw intensities can. A real methylation change leaves the total
+(methylated + unmethylated) signal unchanged and moves the two signals by predictable
+amounts: at a CpG with beta 0.1, a 0.01 drop changes the methylated signal by about −10%
+and the unmethylated by only +1%. A mismatch changes the total. Per allele of the probe
+SNP, in 358 PPMI (EPIC) and 605 PEG (450K) arrays:
+
+| Hit (tier) | Total signal, PPMI / PEG | Call, both cohorts |
+|---|---|---|
+| FDFT1 TSS CpG (A) | −16% / −22% (unmethylated signal falls where a methylation change would raise it) | artefact-like |
+| OR3A4 (A) | −23% / −21% | artefact-like |
+| HSPA12A (B) | +16% / +14% | mixed (methylation shift plus probe effect) |
+| SNCA (C) | unchanged | methylation-like |
+| 17q21 CpGs (C) | 2 shifted 5–17%, 1 unchanged | 2 artefact-like, 1 methylation-like |
+
+Every call agrees between the two cohorts and platforms. (The first version of the rule
+required the unmethylated signal to move significantly, which a real change at a low-
+or high-beta CpG can't show; revised 2026-12-08.)
+
+- **FDFT1 survives through a CpG in its gene body.** The TSS CpG is an artefact. A CpG
+  3.5 kb into the FDFT1 gene body, with no common SNP in its probe, carries the same mQTL.
+  PPMI's QC dropped it only because SeSAMe masks it for a SNP that is common globally but
+  0.1% in Europeans; it is detected on every array. In PEG1 controls it gives MR OR 0.68
+  per 0.1 (FDR 0.024, PEG1-only analysis), coloc H4 0.89, and methylation, FDFT1
+  expression and PD share one variant (H4 0.85 / 0.81 / 0.89), with the same direction
+  chain as before.
+- **Its mQTL replicates.** It appears in independent PEG1 cases and PEG2 cases, and in
+  PPMI. The intensity pattern matches a methylation change in PEG and, with its lead SNP,
+  in PPMI. With the hit's instrument, PPMI shows a 3% dip in total signal (p 0.01), a minor
+  caveat.
+- **Its effect size depends on the scale.** On raw intensities it is −0.009 to −0.012 per
+  allele in PEG and −0.005 in PPMI (about 1.8 SE apart). PEG's processed beta-values are
+  about 1.6× the raw ones for this probe (normalisation), and the PEG1 controls where it
+  was found are larger than the cases (winner's curse). Control-probe PCs change nothing.
+  Coloc support still comes from PEG1 controls only, and GoDMC has no result for it.
+- **OR3A4 leaves the robust core.** Its intensity pattern is an artefact in both cohorts,
+  and no clean neighbour carries the signal (an open-sea CpG with no co-methylated
+  neighbours).
+- The PEG IDATs cover 605 of about 750 mQTL participants: 18 slides were missing from the
+  shared copy, spread across PEG1 and PEG2.
+
+First stage in cases (step 19). All 46 hit pairs replicate in cases (same direction, all
+p < 0.05, 45 at p < 5×10⁻⁸). The median cases/controls ratio is 0.97, so the controls'
+first stage isn't inflated on average. No pair differs between cases and controls after
+Bonferroni correction (7 at p < 0.05, 2.3 expected; KRTCAP3 nominally stronger in
+cases). Wald ratios with the pooled first stage barely move. The FDFT1 gene-body CpG is
+the exception: its cases/controls ratio is 0.58, as expected for a CpG chosen because it
+was strongest in PEG1 controls.
+
 Crossed replication with in-house GWAS (independent of Nalls). The in-house GWAS have
 fewer than 500 cases, so they test direction, not significance. They use Firth
 logistic regression for every variant, since an ordinary fit gave quasi-separated rare
@@ -326,6 +381,8 @@ These are **nominations, not causal claims**. Phase 1 checklist:
 - [x] GoDMC (n = 27,750, blood mQTL meta-analysis) as an external first stage (step 14).
 - [x] Sex × instrument interaction on the first stage (step 15): null, low power.
 - [x] Expression integration: eQTLGen coloc and OneK1K cell types (step 16).
+- [x] Probe-intensity check of probe-SNP-flagged hits in PPMI and PEG IDATs (steps 17, 18, 20).
+- [x] First stage in cases: replication and case-vs-control test (step 19).
 - [ ] Optional, not blocking: a larger PEG GWAS. PD status, sex and age are currently
       available only for the 807 methylation-study participants (760 with ancestry PCs,
       645 European), not for all 1,840 genotyped. Data access was scoped to mQTL

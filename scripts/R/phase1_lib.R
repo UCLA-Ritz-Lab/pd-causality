@@ -183,3 +183,37 @@ flag_region <- function(chr, pos) {
   }
   region_name
 }
+
+
+# -----------------------------------------------------------------------------
+# Probe intensity pattern: real methylation change or hybridisation artefact?
+# (steps 17, 18, 20)
+# -----------------------------------------------------------------------------
+# beta = M / (M + U). If only methylation changes, the total M + U stays the same and
+# beta moves from b to b + d, so the expected fold changes are
+#   methylated   (b + d) / b
+#   unmethylated (1 - b - d) / (1 - b)
+# At low methylation (b ~ 0.1) U hardly moves: a real 0.01 drop in beta changes M by
+# about -10% but U by only +1%. So requiring a significant U change (the first version of
+# step 17's rule) under-calls low- and high-beta CpGs. The rule used instead:
+#   total significant, M and U significant in opposite directions -> mixed
+#   total significant, otherwise                                    -> artefact_like
+#   total not significant, beta significant                        -> methylation_like
+#   neither                                                         -> unclear
+# The expected M and U fold changes are returned next to the observed ones, so a reader
+# can check that a "methylation_like" call has the predicted shape.
+# Arguments are vectors (one element per probe); folds are per ALT allele; alpha is the
+# significance threshold (callers pass a Bonferroni-corrected value).
+call_intensity_pattern <- function(mean_beta, beta_effect, beta_p, total_fold, total_p,
+                                   methylated_fold, methylated_p, unmethylated_fold, unmethylated_p, alpha) {
+  total_significant <- total_p < alpha
+  opposite <- methylated_p < alpha & unmethylated_p < alpha &
+    sign(log(methylated_fold)) != sign(log(unmethylated_fold))
+  data.table(
+    expected_methylated_fold   = (mean_beta + beta_effect) / mean_beta,
+    expected_unmethylated_fold = (1 - mean_beta - beta_effect) / (1 - mean_beta),
+    call = fcase(total_significant & opposite,  "mixed",
+                 total_significant,             "artefact_like",
+                 beta_p < alpha,                "methylation_like",
+                 default =                      "unclear"))
+}
